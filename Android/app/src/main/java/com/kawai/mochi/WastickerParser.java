@@ -178,7 +178,7 @@ public class WastickerParser {
 
     private static void copyAssetFileToUri(Context context, String assetPath, Uri destUri) throws IOException {
         try (InputStream is = context.getAssets().open(assetPath);
-             OutputStream os = context.getContentResolver().openOutputStream(destUri)) {
+             OutputStream os = context.getContentResolver().openOutputStream(destUri, "wt")) {
             if (os == null) {
                 throw new IOException("Cannot open output URI: " + destUri);
             }
@@ -236,6 +236,8 @@ public class WastickerParser {
 
         // Clean up the local mirror cache for this pack
         StickerContentProvider.deleteMirrorPack(context, packId);
+        StickerContentProvider provider = StickerContentProvider.getInstance();
+        if (provider != null) provider.invalidateSafDirCache();
     }
 
         /**
@@ -321,7 +323,9 @@ public class WastickerParser {
                 if (thumbDir == null) thumbDir = packDir.createDirectory("thumbnails");
             }
             if (thumbDir == null) return;
-            DocumentFile thumb = thumbDir.findFile(thumbName);
+            DocumentFile thumb = provider != null
+                    ? provider.getOrCreateSafThumbCached(context, packId, thumbDir, thumbName)
+                    : thumbDir.findFile(thumbName);
             if (thumb == null) thumb = thumbDir.createFile("image/webp", thumbName);
             if (thumb != null) {
                 StickerProcessor.createThumbnail(context, original.getUri(), thumb.getUri());
@@ -530,8 +534,8 @@ public class WastickerParser {
                     if (stickers != null && isSAF) {
                         thumbDirDoc = openThumbDir(context, identifier, packDirDoc);
                         if (thumbDirDoc != null) {
-                            for (DocumentFile f : thumbDirDoc.listFiles()) {
-                                if (f.getName() != null) thumbIndex.put(f.getName(), f);
+                            for (SafLister.Entry e : SafLister.list(context, thumbDirDoc.getUri())) {
+                                thumbIndex.put(e.name, DocumentFile.fromSingleUri(context, e.uri));
                             }
                         }
                     }
@@ -713,7 +717,7 @@ public class WastickerParser {
         String json = null;
         if (isCustomPathUri(context)) {
             DocumentFile root = DocumentFile.fromTreeUri(context, Uri.parse(rootPath));
-            DocumentFile contents = root != null ? root.findFile("contents.json") : null;
+            DocumentFile contents = root != null ? findSafChildFile(context, root, "contents.json") : null;
             if (contents != null) {
                 try (InputStream is = context.getContentResolver().openInputStream(contents.getUri())) {
                     json = readStringFromStream(is);
@@ -778,24 +782,29 @@ public class WastickerParser {
     private static void saveMasterContents(Context context, JSONObject root) throws IOException {
         String rootPath = getStickerFolderPath(context);
         String content;
-        try {
-            content = root.toString(2);
-        } catch (JSONException e) {
-            content = root.toString();
-        }
+        // Compact: pretty-printing made the file ~30% bigger to write/read over SAF on every save.
+        content = root.toString();
         if (isCustomPathUri(context)) {
             DocumentFile rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(rootPath));
             if (rootDoc == null) throw new IOException("Root folder inaccessible");
-            DocumentFile contents = rootDoc.findFile("contents.json");
+            DocumentFile contents = findSafChildFile(context, rootDoc, "contents.json");
             if (contents == null) contents = rootDoc.createFile("application/json", "contents.json");
             if (contents == null) throw new IOException("Could not create contents.json");
-            try (OutputStream os = context.getContentResolver().openOutputStream(contents.getUri())) {
+            try (OutputStream os = context.getContentResolver().openOutputStream(contents.getUri(), "wt")) {
                 os.write(content.getBytes("UTF-8"));
             }
         } else {
             File masterContentsFile = new File(rootPath, "contents.json");
             writeStringToFile(masterContentsFile, content);
         }
+    }
+
+    /** findFile() costs one binder call per child (name lookup); this is one query. */
+    static DocumentFile findSafChildFile(Context context, DocumentFile dir, String name) {
+        for (SafLister.Entry e : SafLister.list(context, dir.getUri())) {
+            if (!e.isDirectory && name.equals(e.name)) return DocumentFile.fromSingleUri(context, e.uri);
+        }
+        return null;
     }
 
     public static String getStickerFolderPath(Context context) {
@@ -1384,7 +1393,7 @@ public class WastickerParser {
             if (dstFile == null) return;
 
             try (InputStream is = context.getContentResolver().openInputStream(srcFile.getUri());
-                 OutputStream os = context.getContentResolver().openOutputStream(dstFile.getUri())) {
+                 OutputStream os = context.getContentResolver().openOutputStream(dstFile.getUri(), "wt")) {
                 byte[] buffer = new byte[8192]; int len;
                 while ((len = is.read(buffer)) > 0) os.write(buffer, 0, len);
             }
@@ -1566,7 +1575,7 @@ public class WastickerParser {
                     if (destFile == null) destFile = newPackDir.createFile("image/webp", destFileName);
                     if (destFile == null) continue;
                     try (InputStream is = context.getContentResolver().openInputStream(srcFile.getUri());
-                         OutputStream os = context.getContentResolver().openOutputStream(destFile.getUri())) {
+                         OutputStream os = context.getContentResolver().openOutputStream(destFile.getUri(), "wt")) {
                         byte[] buf = new byte[8192]; int len;
                         while ((len = is.read(buf)) > 0) os.write(buf, 0, len);
                     }
@@ -1618,7 +1627,7 @@ public class WastickerParser {
                 if (destTray == null && newPackDir != null) destTray = newPackDir.createFile("image/png", trayFile);
                 if (destTray == null) continue;
                 try (InputStream is = context.getContentResolver().openInputStream(srcTray.getUri());
-                     OutputStream os = context.getContentResolver().openOutputStream(destTray.getUri())) {
+                     OutputStream os = context.getContentResolver().openOutputStream(destTray.getUri(), "wt")) {
                     byte[] buf = new byte[8192]; int len;
                     while ((len = is.read(buf)) > 0) os.write(buf, 0, len);
                 }

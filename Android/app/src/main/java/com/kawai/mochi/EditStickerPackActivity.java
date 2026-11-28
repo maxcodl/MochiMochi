@@ -196,7 +196,7 @@ public class EditStickerPackActivity extends BaseActivity implements EditSticker
                     
                     // TRIGGER THE APP-WIDE REFRESH HERE!
                     // This fires after the file is saved, but right before the screen closes
-                    StickerUpdateManager.INSTANCE.notifyStickersChanged();
+                    // savePack() already triggers the app-wide refresh; a second trigger reloaded everything twice.
                     
                     activity.setResult(201);
                     activity.finish();

@@ -30,10 +30,25 @@ class WhitelistCheck {
     private static final String QUERY_PATH = "is_whitelisted";
     private static final String QUERY_RESULT_COLUMN_NAME = "result";
 
+    private static volatile long installedCheckedAt = -100_000;
+    private static volatile boolean cachedConsumerInstalled, cachedSmbInstalled;
+
     static boolean isWhitelisted(@NonNull Context context, @NonNull String identifier) {
+        return isWhitelisted(context, identifier, true);
+    }
+
+    /** @param mayBeChunked false skips the chunk-0 fallback queries (pack too small to have been split). */
+    static boolean isWhitelisted(@NonNull Context context, @NonNull String identifier, boolean mayBeChunked) {
         try {
-            boolean consumerInstalled = isWhatsAppConsumerAppInstalled(context.getPackageManager());
-            boolean smbInstalled = isWhatsAppSmbAppInstalled(context.getPackageManager());
+            // Up to 8 PackageManager IPCs per call; cache briefly since a list load checks every pack.
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - installedCheckedAt > 10_000) {
+                cachedConsumerInstalled = isWhatsAppConsumerAppInstalled(context.getPackageManager());
+                cachedSmbInstalled = isWhatsAppSmbAppInstalled(context.getPackageManager());
+                installedCheckedAt = now;
+            }
+            boolean consumerInstalled = cachedConsumerInstalled;
+            boolean smbInstalled = cachedSmbInstalled;
 
             if (!consumerInstalled && !smbInstalled) {
                 return false;
@@ -45,6 +60,7 @@ class WhitelistCheck {
             if (consumerResult || smbResult) {
                 return true;
             }
+            if (!mayBeChunked) return false;
 
             // Fallback for chunked packs: check if the first chunk is whitelisted in WhatsApp
             String chunk0Identifier = identifier + StickerPackChunkManager.CHUNK_SUFFIX + "0";

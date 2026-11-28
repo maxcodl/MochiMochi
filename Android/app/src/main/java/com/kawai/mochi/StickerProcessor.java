@@ -167,7 +167,7 @@ public class StickerProcessor {
     }
 
     private static void saveAsWebP(Context context, Bitmap bitmap, Uri uri, int quality) throws IOException {
-        try (OutputStream out = context.getContentResolver().openOutputStream(uri)) {
+        try (OutputStream out = context.getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Failed to open output stream");
             BufferedOutputStream bos = new BufferedOutputStream(out);
             Bitmap.CompressFormat format;
@@ -194,7 +194,7 @@ public class StickerProcessor {
     }
 
     private static void saveAsPng(Context context, Bitmap bitmap, Uri uri) throws IOException {
-        try (OutputStream out = context.getContentResolver().openOutputStream(uri)) {
+        try (OutputStream out = context.getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Failed to open output stream");
             BufferedOutputStream bos = new BufferedOutputStream(out);
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, bos);
@@ -224,88 +224,15 @@ public class StickerProcessor {
      * Falls back to the BitmapFactory-based legacy path if Fresco is
      * unavailable or fails for any reason.
      */
+    // Fresco path removed: DataSource.getResult() never blocked, so it returned null
+    // almost always while leaving a full (often animated) decode running in the
+    // background for every sticker — wasted CPU/memory on top of the real work.
     public static void createThumbnail(File sourceFile, File destFile) throws IOException {
-        Context appContext = StickerApplication.getInstance();
-        if (appContext != null) {
-            try {
-                if (createThumbnailFresco(appContext, Uri.fromFile(sourceFile), Uri.fromFile(destFile), THUMB_SIZE)) {
-                    return;
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "Fresco thumbnail generation failed, falling back to legacy", e);
-            }
-        }
         createThumbnailLegacy(sourceFile, destFile);
     }
 
-    /**
-     * Fast thumbnail creation (Context/Uri version). Tries Fresco first,
-     * falls back to the BitmapFactory-based legacy path on failure.
-     */
     public static void createThumbnail(Context context, Uri sourceUri, Uri destUri) throws IOException {
-        try {
-            if (createThumbnailFresco(context, sourceUri, destUri, THUMB_SIZE)) {
-                return;
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Fresco thumbnail generation failed, falling back to legacy", e);
-        }
         createThumbnailLegacy(context, sourceUri, destUri);
-    }
-
-    /**
-     * Attempts to decode + resize + compress a thumbnail using Fresco's
-     * ImagePipeline. Returns true if it succeeded and wrote destUri, false if
-     * Fresco couldn't produce a usable bitmap (caller should fall back).
-     * Throws IOException only for I/O failures while writing output.
-     */
-    private static boolean createThumbnailFresco(Context context, Uri sourceUri, Uri destUri, int targetSize) throws IOException {
-        ImagePipeline pipeline;
-        try {
-            pipeline = Fresco.getImagePipeline();
-        } catch (Exception e) {
-            // Fresco not initialized
-            return false;
-        }
-
-        ImageRequest request = ImageRequestBuilder.newBuilderWithSource(sourceUri)
-                .setResizeOptions(new ResizeOptions(targetSize, targetSize))
-                .setLocalThumbnailPreviewsEnabled(true)
-                .build();
-
-        com.facebook.common.references.CloseableReference<CloseableImage> imageRef = null;
-        try {
-            imageRef = pipeline.fetchDecodedImage(request, context).getResult();
-        } catch (Exception e) {
-            Log.w(TAG, "Fresco fetchDecodedImage failed", e);
-            return false;
-        }
-
-        if (imageRef == null || !imageRef.isValid()) return false;
-
-        try {
-            CloseableImage closeableImage = imageRef.get();
-            if (closeableImage == null) return false;
-            Bitmap bitmap;
-            try {
-                bitmap = ((CloseableBitmap) closeableImage).getUnderlyingBitmap();
-            } catch (ClassCastException e) {
-                return false;
-            }
-            if (bitmap == null || bitmap.isRecycled()) {
-                return false;
-            }
-
-            try (OutputStream out = context.getContentResolver().openOutputStream(destUri)) {
-                if (out == null) throw new IOException("Failed to open output stream");
-                BufferedOutputStream bos = new BufferedOutputStream(out);
-                bitmap.compress(webpFormat(), 40, bos);
-                bos.flush();
-            }
-            return true;
-        } finally {
-            com.facebook.common.references.CloseableReference.closeSafely(imageRef);
-        }
     }
 
     /**
@@ -359,7 +286,7 @@ public class StickerProcessor {
 
         Bitmap thumb = transform(source, THUMB_SIZE);
 
-        try (OutputStream out = context.getContentResolver().openOutputStream(destUri)) {
+        try (OutputStream out = context.getContentResolver().openOutputStream(destUri, "wt")) {
             if (out == null) throw new IOException("Failed to open output stream");
             BufferedOutputStream bos = new BufferedOutputStream(out);
             thumb.compress(webpFormat(), 50, bos);

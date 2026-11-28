@@ -50,19 +50,22 @@ object StickerPackLoader {
         // Pre-fetch directory map for SAF to avoid repeated lookups
         val packDirsMap = if (isSAF) {
             val root = DocumentFile.fromTreeUri(context, Uri.parse(rootPath))
-            root?.listFiles()?.filter { it.isDirectory }?.associateBy { it.name }
+            root?.let { r -> SafLister.list(context, r.uri).filter { it.isDirectory }.associate { it.name to it.uri } }
         } else null
 
-        // Parallelize fetching stickers, sizes, and whitelist status
+        // Parallelize fetching stickers, sizes, and whitelist status.
+        // Capped at 4: unbounded IO fan-out (64 threads) flooded SAF + WhatsApp's provider with concurrent IPC.
+        val io = Dispatchers.IO.limitedParallelism(4)
         val deferreds = dedupedList.map { stickerPack ->
-            async {
+            async(io) {
                 try {
                     val stickers = fetchFromContentProviderForStickers(stickerPack.identifier, context.contentResolver)
                     // Re-introduced size population with optimizations
                     populateStickerSizes(context, stickerPack.identifier, stickers, stickerPack.animatedStickerPack, packDirsMap?.get(stickerPack.identifier))
                     stickerPack.setStickers(stickers)
                     stickers.forEach { it.isAnimated = stickerPack.animatedStickerPack }
-                    val whitelisted = WhitelistCheck.isWhitelisted(context, stickerPack.identifier)
+                    val whitelisted = WhitelistCheck.isWhitelisted(context, stickerPack.identifier,
+                        StickerPackChunkManager.needsChunking(stickerPack))
                     stickerPack.isWhitelisted = whitelisted
                 } catch (e: Exception) {
                     Log.w(TAG, "Skipping invalid pack '${stickerPack.name}': ${e.message}")
@@ -87,7 +90,8 @@ object StickerPackLoader {
                 val stickers = fetchFromContentProviderForStickers(pack.identifier, context.contentResolver)
                 populateStickerSizes(context, pack.identifier, stickers, pack.animatedStickerPack)
                 pack.setStickers(stickers)
-                val whitelisted = WhitelistCheck.isWhitelisted(context, pack.identifier)
+                val whitelisted = WhitelistCheck.isWhitelisted(context, pack.identifier,
+                    StickerPackChunkManager.needsChunking(pack))
                 pack.isWhitelisted = whitelisted
                 pack
             } catch (e: Exception) {
@@ -97,7 +101,7 @@ object StickerPackLoader {
         }
     }
 
-    fun populateStickerSizes(context: Context, identifier: String, stickers: List<Sticker>, isAnimatedPack: Boolean, packDirDoc: DocumentFile? = null) {
+    fun populateStickerSizes(context: Context, identifier: String, stickers: List<Sticker>, isAnimatedPack: Boolean, packDirUri: Uri? = null) {
         if (stickers.isEmpty()) return
 
         val rootPath = WastickerParser.getStickerFolderPath(context)
@@ -112,15 +116,14 @@ object StickerPackLoader {
         }
 
         try {
-            val packDir = packDirDoc ?: run {
-                val root = DocumentFile.fromTreeUri(context, Uri.parse(rootPath))
-                root?.findFile(identifier)
+            val packDir = packDirUri ?: run {
+                val root = DocumentFile.fromTreeUri(context, Uri.parse(rootPath)) ?: return
+                SafLister.list(context, root.uri).firstOrNull { it.isDirectory && it.name == identifier }?.uri
             } ?: return
-            
+
             val sizeMap = HashMap<String, Long>()
-            for (file in packDir.listFiles()) {
-                val name = file.name
-                if (name != null && !file.isDirectory) sizeMap[name] = file.length()
+            for (e in SafLister.list(context, packDir)) {
+                if (!e.isDirectory) sizeMap[e.name] = e.size
             }
             stickers.forEach { sticker ->
                 sticker.setSize(sizeMap[sticker.imageFileName] ?: 0L)

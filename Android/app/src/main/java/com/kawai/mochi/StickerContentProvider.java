@@ -105,6 +105,7 @@ public class StickerContentProvider extends ContentProvider {
     private DocumentFile safCachedRoot;
     private Map<String, DocumentFile> safPackDirCache; // identifier -> pack DocumentFile (children of root)
     private final Map<String, Map<String, DocumentFile>> safPackFileCache = new java.util.HashMap<>(); // identifier -> fileName -> DocumentFile
+    private final Map<String, Map<String, DocumentFile>> safThumbFileCache = new java.util.HashMap<>(); // identifier -> thumbnails/ fileName -> DocumentFile
 
     public static StickerContentProvider getInstance() {
         return instance;
@@ -177,7 +178,7 @@ public class StickerContentProvider extends ContentProvider {
         if (WastickerParser.isCustomPathUri(context)) {
             DocumentFile root = getSafRoot(context, folderPath);
             if (root != null) {
-                DocumentFile contents = root.findFile(CONTENT_FILE_NAME);
+                DocumentFile contents = WastickerParser.findSafChildFile(context, root, CONTENT_FILE_NAME);
                 if (contents != null) {
                     try (InputStream is = context.getContentResolver().openInputStream(contents.getUri())) {
                         loadedPacks = ContentFileParser.parseStickerPacks(is);
@@ -217,6 +218,7 @@ public class StickerContentProvider extends ContentProvider {
             safCachedRoot = null;
             safPackDirCache = null;
             safPackFileCache.clear();
+            safThumbFileCache.clear();
         }
     }
 
@@ -231,6 +233,7 @@ public class StickerContentProvider extends ContentProvider {
         synchronized (safCacheLock) {
             safPackDirCache = null;
             safPackFileCache.clear();
+            safThumbFileCache.clear();
         }
     }
 
@@ -247,6 +250,7 @@ public class StickerContentProvider extends ContentProvider {
             safCachedRootPath = folderPath;
             safPackDirCache = null;
             safPackFileCache.clear();
+            safThumbFileCache.clear();
             return safCachedRoot;
         }
     }
@@ -288,10 +292,11 @@ public class StickerContentProvider extends ContentProvider {
             Map<String, DocumentFile> dirs = new java.util.HashMap<>();
             DocumentFile root = getSafRoot(context, folderPath);
             if (root != null) {
-                for (DocumentFile child : root.listFiles()) {
-                    String name = child.getName();
-                    if (name != null && child.isDirectory()) {
-                        dirs.put(name, child);
+                for (SafLister.Entry e : SafLister.list(context, root.getUri())) {
+                    if (e.isDirectory) {
+                        // fromTreeUri on a document-in-tree URI yields that folder (documentfile >= 1.0.1)
+                        DocumentFile d = DocumentFile.fromTreeUri(context, e.uri);
+                        if (d != null) dirs.put(e.name, d);
                     }
                 }
             }
@@ -312,15 +317,71 @@ public class StickerContentProvider extends ContentProvider {
             Map<String, DocumentFile> files = new java.util.HashMap<>();
             DocumentFile packDir = getSafPackDirs(context, folderPath).get(identifier);
             if (packDir != null) {
-                for (DocumentFile f : packDir.listFiles()) {
-                    String name = f.getName();
-                    if (name != null && !f.isDirectory()) {
-                        files.put(name, f);
-                    }
+                for (SafLister.Entry e : SafLister.list(context, packDir.getUri())) {
+                    if (!e.isDirectory) files.put(e.name, DocumentFile.fromSingleUri(context, e.uri));
                 }
             }
             safPackFileCache.put(identifier, files);
             return files;
+        }
+    }
+
+    /**
+     * fileName -> DocumentFile for a pack's thumbnails/ subfolder, listed once.
+     * Before this, every thumbnail read did findFile("thumbnails") + findFile(name),
+     * each listing a whole folder over SAF IPC.
+     */
+    private Map<String, DocumentFile> getSafThumbFiles(@NonNull Context context, @NonNull String folderPath,
+                                                       @NonNull String identifier, @Nullable DocumentFile thumbDir) {
+        synchronized (safCacheLock) {
+            Map<String, DocumentFile> cached = safThumbFileCache.get(identifier);
+            if (cached != null) return cached;
+            Map<String, DocumentFile> files = new java.util.HashMap<>();
+            Uri dirUri = thumbDir != null ? thumbDir.getUri() : null;
+            if (dirUri == null) {
+                DocumentFile packDir = getSafPackDirs(context, folderPath).get(identifier);
+                if (packDir != null) {
+                    for (SafLister.Entry e : SafLister.list(context, packDir.getUri())) {
+                        if (e.isDirectory && "thumbnails".equals(e.name)) { dirUri = e.uri; break; }
+                    }
+                }
+            }
+            if (dirUri != null) {
+                for (SafLister.Entry e : SafLister.list(context, dirUri)) {
+                    files.put(e.name, DocumentFile.fromSingleUri(context, e.uri));
+                }
+            }
+            safThumbFileCache.put(identifier, files);
+            return files;
+        }
+    }
+
+    /**
+     * Cached thumbnail lookup. No findFile() self-heal on miss: that re-listed the folder
+     * (one binder call per file) on every bind of a sticker without a thumbnail. Writers
+     * outside the cache (import) invalidate it when they finish.
+     */
+    @Nullable
+    private DocumentFile findSafThumb(@NonNull Context context, @NonNull String folderPath,
+                                      @NonNull String identifier, @NonNull String thumbName) {
+        synchronized (safCacheLock) {
+            return getSafThumbFiles(context, folderPath, identifier, null).get(thumbName);
+        }
+    }
+
+    /** Get or create thumbnails/<thumbName> using the cached listing. */
+    @Nullable
+    public DocumentFile getOrCreateSafThumbCached(@NonNull Context context, @NonNull String packId,
+                                                  @NonNull DocumentFile thumbDir, @NonNull String thumbName) {
+        String folderPath = WastickerParser.getStickerFolderPath(context);
+        synchronized (safCacheLock) {
+            Map<String, DocumentFile> files = getSafThumbFiles(context, folderPath, packId, thumbDir);
+            DocumentFile f = files.get(thumbName);
+            if (f == null) {
+                f = thumbDir.createFile("image/webp", thumbName);
+                if (f != null) files.put(thumbName, f);
+            }
+            return f;
         }
     }
 
@@ -605,12 +666,7 @@ public class StickerContentProvider extends ContentProvider {
                 try {
                     DocumentFile file = getSafPackFiles(context, folderPath, resolvedIdentifier).get(fileName);
                     if (file == null) {
-                        // Try inside thumbnails/ subdir
-                        DocumentFile packDir = getSafPackDirs(context, folderPath).get(resolvedIdentifier);
-                        if (packDir != null) {
-                            DocumentFile thumbDir = packDir.findFile("thumbnails");
-                            if (thumbDir != null) file = thumbDir.findFile(mirrorName);
-                        }
+                        file = findSafThumb(context, folderPath, resolvedIdentifier, mirrorName);
                     }
                     if (file != null) {
                         File parent = mirror.getParentFile();
@@ -637,11 +693,7 @@ public class StickerContentProvider extends ContentProvider {
                 if (file == null && fileName.startsWith("thumbnails/")) {
                     // Look inside the thumbnails/ subdir
                     String baseName = fileName.substring("thumbnails/".length());
-                    DocumentFile packDir = getSafPackDirs(context, folderPath).get(resolvedIdentifier);
-                    if (packDir != null) {
-                        DocumentFile thumbDir = packDir.findFile("thumbnails");
-                        if (thumbDir != null) file = thumbDir.findFile(baseName);
-                    }
+                    file = findSafThumb(context, folderPath, resolvedIdentifier, baseName);
                 }
                 if (file != null) {
                     return context.getContentResolver().openAssetFileDescriptor(file.getUri(), "r");

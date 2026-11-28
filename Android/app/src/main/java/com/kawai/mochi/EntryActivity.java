@@ -80,7 +80,7 @@ public class EntryActivity extends BaseActivity {
         if (importStatusText != null) importStatusText.setVisibility(View.GONE);
         // Always go to list screen
         final Intent intent = new Intent(this, StickerPackListActivity.class);
-        intent.putParcelableArrayListExtra(StickerPackListActivity.EXTRA_STICKER_PACK_LIST_DATA, stickerPackList);
+        StickerPackListActivity.setPendingPackList(stickerPackList);
         startActivity(intent);
         finish();
         overridePendingTransition(0, 0);
@@ -108,7 +108,7 @@ public class EntryActivity extends BaseActivity {
 
     private void navigateToMain(ArrayList<StickerPack> stickerPackList) {
         final Intent intent = new Intent(this, StickerPackListActivity.class);
-        intent.putParcelableArrayListExtra(StickerPackListActivity.EXTRA_STICKER_PACK_LIST_DATA, stickerPackList);
+        StickerPackListActivity.setPendingPackList(stickerPackList);
         startActivity(intent);
         finish();
         overridePendingTransition(0, 0);

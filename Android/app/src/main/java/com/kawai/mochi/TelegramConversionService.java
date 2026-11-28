@@ -222,7 +222,14 @@ public class TelegramConversionService extends Service {
         return builder.build();
     }
 
+    private long lastProgressNotifyAt;
+
     private void updateNotification(String title, String text, boolean ongoing, int done, int total) {
+        // Android drops notifications posted faster than ~5/sec ("Shedding" in logcat),
+        // so throttle progress updates; final (non-ongoing) states always go through.
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (ongoing && done < total && now - lastProgressNotifyAt < 500) return;
+        lastProgressNotifyAt = now;
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIFICATION_ID, buildNotification(title, text, ongoing, done, total));

@@ -27,7 +27,6 @@ import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.DiffUtil;
 
 public class StickerPackListAdapter extends ListAdapter<StickerPack, StickerPackListItemViewHolder> {
-    private static final java.util.concurrent.ExecutorService PREFETCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     @NonNull
     private final OnAddButtonClickedListener onAddButtonClickedListener;
@@ -158,25 +157,14 @@ public class StickerPackListAdapter extends ListAdapter<StickerPack, StickerPack
             }
 
             viewHolder.imageRowView.setVisibility(View.VISIBLE);
-
-            // ---- PREFETCH THUMBNAILS IN BACKGROUND ----
-            final StickerPreviewAdapter finalAdapter = adapter;
-            PREFETCH_EXECUTOR.execute(finalAdapter::prefetchThumbnails);
-            // -----------------------------------------
-
+            // Removed per-bind prefetchToDiskCache: Fresco never disk-caches content:// URIs,
+            // so it only queued wasted provider work on every scroll.
         } else {
             viewHolder.imageRowView.setVisibility(View.GONE);
         }
     }
-
-    @Override
-    public void onViewRecycled(@NonNull StickerPackListItemViewHolder holder) {
-        super.onViewRecycled(holder);
-        holder.previewAdapter = null;
-        if (holder.imageRowView != null) {
-            holder.imageRowView.setAdapter(null);
-        }
-    }
+    // onViewRecycled no longer drops the preview adapter: that forced a new adapter
+    // (and a full re-inflate of every preview cell) each time a row scrolled back in.
 
     private void setAddButtonAppearance(MaterialButton addButton, StickerPack pack) {
         if (pack.getIsWhitelisted()) {

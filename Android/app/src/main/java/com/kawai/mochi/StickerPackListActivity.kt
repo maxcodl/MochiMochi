@@ -124,14 +124,12 @@ class StickerPackListActivity : AddStickerPackActivity(), ThumbnailRegenerationM
         importProgressBar = findViewById(R.id.import_progress_bar)
         importStatusText = findViewById(R.id.import_status_text)
 
-        val intentList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayListExtra(EXTRA_STICKER_PACK_LIST_DATA, StickerPack::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra(EXTRA_STICKER_PACK_LIST_DATA)
-        }
-        
-        stickerPackList = intentList ?: ArrayList()
+        // Handed over in memory, not via Intent extras: a parcel of every pack + sticker
+        // blew the ~1MB Binder limit (TransactionTooLargeException) for big libraries.
+        val handedOver = pendingPackList
+        pendingPackList = null
+        stickerPackList = handedOver ?: ArrayList()
+        skipNextResumeRefresh = handedOver != null
 
         supportActionBar?.title = getString(R.string.app_name)
 
@@ -306,11 +304,12 @@ class StickerPackListActivity : AddStickerPackActivity(), ThumbnailRegenerationM
 
     private fun refreshStickerPacks(fromSwipe: Boolean = false) {
         if (!fromSwipe) swipeRefresh.isRefreshing = true
-        lifecycleScope.launch {
+        // Several triggers (resume, update event, activity results) can fire together;
+        // keep only the latest load instead of running full reloads in parallel.
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
             try {
-                val freshPacks = withContext(Dispatchers.IO) {
-                    StickerPackLoader.fetchStickerPacks(this@StickerPackListActivity)
-                }
+                val freshPacks = StickerPackLoader.fetchStickerPacksAsync(this@StickerPackListActivity)
                 stickerPackList.clear()
                 stickerPackList.addAll(freshPacks)
 
@@ -321,6 +320,8 @@ class StickerPackListActivity : AddStickerPackActivity(), ThumbnailRegenerationM
                 updateEmptyState()
                 supportActionBar?.title = getString(R.string.app_name)
                 
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("ListActivity", "Refresh failed", e)
             } finally {
@@ -513,14 +514,24 @@ class StickerPackListActivity : AddStickerPackActivity(), ThumbnailRegenerationM
 
     override fun onResume() {
         super.onResume()
-        refreshStickerPacks(fromSwipe = true)
+        // First resume after EntryActivity handed us a fresh list: don't load it all again.
+        if (skipNextResumeRefresh) skipNextResumeRefresh = false
+        else refreshStickerPacks(fromSwipe = true)
         if (::allStickerPacksListAdapter.isInitialized) {
-            allStickerPacksListAdapter.invalidateAnimationsCache()
-            if (stickerPackList.isNotEmpty()) {
+            // Rebinding every row (and every thumbnail) on each resume was a big
+            // source of jank; only do it when the animation setting actually changed.
+            val anim = SettingsActivity.isAnimationsEnabled(this)
+            if (lastAnimationsEnabled != null && lastAnimationsEnabled != anim && stickerPackList.isNotEmpty()) {
+                allStickerPacksListAdapter.invalidateAnimationsCache()
                 allStickerPacksListAdapter.notifyDataSetChanged()
             }
+            lastAnimationsEnabled = anim
         }
     }
+
+    private var skipNextResumeRefresh = false
+    private var lastAnimationsEnabled: Boolean? = null
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     private var globalLayoutListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
 
@@ -573,7 +584,8 @@ class StickerPackListActivity : AddStickerPackActivity(), ThumbnailRegenerationM
     }
 
     companion object {
-        const val EXTRA_STICKER_PACK_LIST_DATA = "sticker_pack_list"
+        @JvmStatic
+        var pendingPackList: ArrayList<StickerPack>? = null
         private const val STICKER_PREVIEW_DISPLAY_LIMIT = 5
         private const val MENU_SETTINGS = 1001
     }

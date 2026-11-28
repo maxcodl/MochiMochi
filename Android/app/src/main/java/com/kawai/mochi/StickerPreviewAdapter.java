@@ -81,7 +81,11 @@ public class StickerPreviewAdapter extends RecyclerView.Adapter<StickerPreviewAd
                            int newMargin,
                            boolean newIsAnimated,
                            boolean newAnimEnabled) {
-        boolean packChanged = !newPackId.equals(packIdentifier);
+        // Any change in the sticker list must be a full refresh: a range-change with a
+        // different item count crashes RecyclerView ("Inconsistency detected").
+        boolean packChanged = !newPackId.equals(packIdentifier)
+                || !sameFiles(stickers, newStickers)
+                || newPreviewSize != previewSize;
         this.stickers = newStickers;
         this.packIdentifier = newPackId;
         this.previewSize = newPreviewSize;
@@ -96,16 +100,13 @@ public class StickerPreviewAdapter extends RecyclerView.Adapter<StickerPreviewAd
         }
     }
 
-    public void prefetchThumbnails() {
-        if (stickers == null) return;
-        for (Sticker sticker : stickers) {
-            String thumbName = "thumbnails/thumb_" + sticker.imageFileName;
-            Uri thumbUri = StickerPackLoader.getStickerAssetUri(packIdentifier, thumbName);
-            ImageRequest request = ImageRequestBuilder.newBuilderWithSource(thumbUri)
-                    .setLocalThumbnailPreviewsEnabled(true)
-                    .build();
-            Fresco.getImagePipeline().prefetchToDiskCache(request, null);
+    private static boolean sameFiles(@Nullable List<Sticker> a, @Nullable List<Sticker> b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!a.get(i).imageFileName.equals(b.get(i).imageFileName)) return false;
         }
+        return true;
     }
 
     @Override
